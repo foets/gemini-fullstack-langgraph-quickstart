@@ -29,13 +29,6 @@ class Configuration(BaseModel):
         },
     )
 
-    web_search_model: str = Field(
-        default="gemini-2.5-flash",
-        metadata={
-            "description": "The name of the Gemini model to use for web search (requires Google API)."
-        },
-    )
-
     number_of_initial_queries: int = Field(
         default=2,
         metadata={"description": "The number of initial search queries to generate."},

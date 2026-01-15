@@ -1,4 +1,6 @@
 import os
+import re
+from pathlib import Path
 
 from agent.tools_and_schemas import SearchQueryList, Reflection
 from dotenv import load_dotenv
@@ -7,40 +9,28 @@ from langgraph.types import Send
 from langgraph.graph import StateGraph
 from langgraph.graph import START, END
 from langchain_core.runnables import RunnableConfig
-from google.genai import Client
 
 from agent.state import (
     OverallState,
     QueryGenerationState,
     ReflectionState,
-    WebSearchState,
+    LocalSearchState,
 )
 from agent.configuration import Configuration
 from agent.prompts import (
     get_current_date,
     query_writer_instructions,
-    web_searcher_instructions,
+    local_searcher_instructions,
     reflection_instructions,
     answer_instructions,
 )
-from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
-from agent.utils import (
-    get_citations,
-    get_research_topic,
-    insert_citation_markers,
-    resolve_urls,
-)
+from agent.utils import get_research_topic
 
 load_dotenv()
 
-if os.getenv("GEMINI_API_KEY") is None:
-    raise ValueError("GEMINI_API_KEY is not set")
 if os.getenv("GROQ_API_KEY") is None:
     raise ValueError("GROQ_API_KEY is not set")
-
-# Used for Google Search API
-genai_client = Client(api_key=os.getenv("GEMINI_API_KEY"))
 
 
 # Nodes
@@ -83,58 +73,132 @@ def generate_query(state: OverallState, config: RunnableConfig) -> QueryGenerati
     return {"search_query": result.query}
 
 
-def continue_to_web_research(state: QueryGenerationState):
-    """LangGraph node that sends the search queries to the web research node.
+def continue_to_local_search(state: OverallState):
+    """LangGraph node that sends the search queries to the local search node.
 
-    This is used to spawn n number of web research nodes, one for each search query.
+    This is used to spawn n number of local search nodes, one for each search query.
     """
     return [
-        Send("web_research", {"search_query": search_query, "id": int(idx)})
+        Send("local_search", {
+            "search_query": search_query,
+            "id": int(idx),
+            "search_dir": state.get("search_dir", ""),
+        })
         for idx, search_query in enumerate(state["search_query"])
     ]
 
 
-def web_research(state: WebSearchState, config: RunnableConfig) -> OverallState:
-    """LangGraph node that performs web research using the native Google Search API tool.
-
-    Executes a web search using the native Google Search API tool in combination with Gemini 2.0 Flash.
+def search_local_files(search_dir: str, query: str, chunk_size: int = 1500) -> list[dict]:
+    """Search local .md files for content matching the query.
 
     Args:
-        state: Current graph state containing the search query and research loop count
-        config: Configuration for the runnable, including search API settings
+        search_dir: Directory path to search
+        query: Search query string
+        chunk_size: Size of text chunks to extract around matches
 
     Returns:
-        Dictionary with state update, including sources_gathered, research_loop_count, and web_research_results
+        List of dicts with 'file_path' and 'content' keys
     """
-    # Configure
+    results = []
+    search_path = Path(search_dir)
+
+    if not search_path.exists():
+        return results
+
+    # Extract keywords from query (simple tokenization)
+    keywords = [w.lower() for w in re.split(r'\W+', query) if len(w) > 2]
+
+    for md_file in search_path.rglob("*.md"):
+        try:
+            content = md_file.read_text(encoding="utf-8")
+            content_lower = content.lower()
+
+            # Check if any keyword matches
+            if any(kw in content_lower for kw in keywords):
+                # Find the most relevant chunk
+                best_start = 0
+                max_matches = 0
+
+                # Sliding window to find chunk with most keyword matches
+                for i in range(0, len(content), chunk_size // 2):
+                    chunk = content_lower[i:i + chunk_size]
+                    matches = sum(1 for kw in keywords if kw in chunk)
+                    if matches > max_matches:
+                        max_matches = matches
+                        best_start = i
+
+                chunk_content = content[best_start:best_start + chunk_size]
+                relative_path = md_file.relative_to(search_path)
+
+                results.append({
+                    "file_path": str(relative_path),
+                    "content": chunk_content,
+                    "matches": max_matches,
+                })
+        except Exception:
+            continue
+
+    # Sort by number of matches and return top results
+    results.sort(key=lambda x: x["matches"], reverse=True)
+    return results[:5]  # Return top 5 most relevant files
+
+
+def local_search(state: LocalSearchState, config: RunnableConfig) -> OverallState:
+    """LangGraph node that performs local file search.
+
+    Searches through local .md files in the specified directory and uses
+    Groq LLM to extract and summarize relevant information.
+
+    Args:
+        state: Current graph state containing the search query and search directory
+        config: Configuration for the runnable
+
+    Returns:
+        Dictionary with state update, including sources_gathered and research_results
+    """
     configurable = Configuration.from_runnable_config(config)
-    formatted_prompt = web_searcher_instructions.format(
+    search_query = state["search_query"]
+    search_dir = state["search_dir"]
+
+    # Search local files
+    search_results = search_local_files(search_dir, search_query)
+
+    if not search_results:
+        return {
+            "sources_gathered": [],
+            "search_query": [search_query],
+            "web_research_result": [f"No relevant content found for: {search_query}"],
+        }
+
+    # Format file contents for LLM
+    file_contents = "\n\n---\n\n".join([
+        f"**File: {r['file_path']}**\n\n{r['content']}"
+        for r in search_results
+    ])
+
+    formatted_prompt = local_searcher_instructions.format(
         current_date=get_current_date(),
-        research_topic=state["search_query"],
+        research_topic=search_query,
+        file_contents=file_contents,
     )
 
-    # Uses the google genai client as the langchain client doesn't return grounding metadata
-    response = genai_client.models.generate_content(
-        model=configurable.web_search_model,
-        contents=formatted_prompt,
-        config={
-            "tools": [{"google_search": {}}],
-            "temperature": 0,
-        },
+    llm = ChatGroq(
+        model=configurable.query_generator_model,
+        temperature=0,
+        max_retries=2,
     )
-    # resolve the urls to short urls for saving tokens and time
-    resolved_urls = resolve_urls(
-        response.candidates[0].grounding_metadata.grounding_chunks, state["id"]
-    )
-    # Gets the citations and adds them to the generated text
-    citations = get_citations(response, resolved_urls)
-    modified_text = insert_citation_markers(response.text, citations)
-    sources_gathered = [item for citation in citations for item in citation["segments"]]
+    response = llm.invoke(formatted_prompt)
+
+    # Gather sources
+    sources_gathered = [
+        {"file_path": r["file_path"], "short_url": r["file_path"], "value": r["file_path"]}
+        for r in search_results
+    ]
 
     return {
         "sources_gathered": sources_gathered,
-        "search_query": [state["search_query"]],
-        "web_research_result": [modified_text],
+        "search_query": [search_query],
+        "web_research_result": [response.content],
     }
 
 
@@ -208,10 +272,11 @@ def evaluate_research(
     else:
         return [
             Send(
-                "web_research",
+                "local_search",
                 {
                     "search_query": follow_up_query,
                     "id": state["number_of_ran_queries"] + int(idx),
+                    "search_dir": state.get("search_dir", ""),
                 },
             )
             for idx, follow_up_query in enumerate(state["follow_up_queries"])
@@ -242,7 +307,7 @@ def finalize_answer(state: OverallState, config: RunnableConfig):
         summaries="\n---\n\n".join(state["web_research_result"]),
     )
 
-    # init Reasoning Model, default to Gemini 2.5 Flash
+    # init Reasoning Model
     llm = ChatGroq(
         model=reasoning_model,
         temperature=0,
@@ -250,14 +315,20 @@ def finalize_answer(state: OverallState, config: RunnableConfig):
     )
     result = llm.invoke(formatted_prompt)
 
-    # Replace the short urls with the original urls and add all used urls to the sources_gathered
+    # Collect unique sources used
     unique_sources = []
+    seen_paths = set()
     for source in state["sources_gathered"]:
-        if source["short_url"] in result.content:
-            result.content = result.content.replace(
-                source["short_url"], source["value"]
-            )
+        file_path = source.get("file_path", "")
+        if file_path and file_path not in seen_paths:
+            seen_paths.add(file_path)
             unique_sources.append(source)
+
+    if unique_sources:
+        sources_md = "\n\nSources:\n" + "\n".join(
+            f"- [{s['file_path']}]({s['file_path']})" for s in unique_sources
+        )
+        result.content = result.content.rstrip() + sources_md
 
     return {
         "messages": [AIMessage(content=result.content)],
@@ -270,7 +341,7 @@ builder = StateGraph(OverallState, config_schema=Configuration)
 
 # Define the nodes we will cycle between
 builder.add_node("generate_query", generate_query)
-builder.add_node("web_research", web_research)
+builder.add_node("local_search", local_search)
 builder.add_node("reflection", reflection)
 builder.add_node("finalize_answer", finalize_answer)
 
@@ -279,15 +350,15 @@ builder.add_node("finalize_answer", finalize_answer)
 builder.add_edge(START, "generate_query")
 # Add conditional edge to continue with search queries in a parallel branch
 builder.add_conditional_edges(
-    "generate_query", continue_to_web_research, ["web_research"]
+    "generate_query", continue_to_local_search, ["local_search"]
 )
-# Reflect on the web research
-builder.add_edge("web_research", "reflection")
+# Reflect on the local search results
+builder.add_edge("local_search", "reflection")
 # Evaluate the research
 builder.add_conditional_edges(
-    "reflection", evaluate_research, ["web_research", "finalize_answer"]
+    "reflection", evaluate_research, ["local_search", "finalize_answer"]
 )
 # Finalize the answer
 builder.add_edge("finalize_answer", END)
 
-graph = builder.compile(name="pro-search-agent")
+graph = builder.compile(name="local-search-agent")

@@ -6,7 +6,7 @@ def get_current_date():
     return datetime.now().strftime("%B %d, %Y")
 
 
-query_writer_instructions = """Your goal is to generate sophisticated and diverse web search queries. These queries are intended for an advanced automated web research tool capable of analyzing complex results, following links, and synthesizing information.
+query_writer_instructions = """Your goal is to generate sophisticated and diverse search queries for searching local documentation files. These queries are intended for an automated tool that searches through markdown (.md) files in a local directory.
 
 Instructions:
 - Always prefer a single search query, only add another query if the original question requests multiple aspects or elements and one query is not enough.
@@ -14,7 +14,7 @@ Instructions:
 - Don't produce more than {number_queries} queries.
 - Queries should be diverse, if the topic is broad, generate more than 1 query.
 - Don't generate multiple similar queries, 1 is enough.
-- Query should ensure that the most current information is gathered. The current date is {current_date}.
+- Focus on key technical terms and concepts that would appear in documentation. The current date is {current_date}.
 
 Format: 
 - Format your response as a JSON object with ALL two of these exact keys:
@@ -34,17 +34,22 @@ Topic: What revenue grew more last year apple stock or the number of people buyi
 Context: {research_topic}"""
 
 
-web_searcher_instructions = """Conduct targeted Google Searches to gather the most recent, credible information on "{research_topic}" and synthesize it into a verifiable text artifact.
+local_searcher_instructions = """Analyze the following content extracted from local documentation files and synthesize the most relevant information about "{research_topic}".
 
 Instructions:
-- Query should ensure that the most current information is gathered. The current date is {current_date}.
-- Conduct multiple, diverse searches to gather comprehensive information.
-- Consolidate key findings while meticulously tracking the source(s) for each specific piece of information.
-- The output should be a well-written summary or report based on your search findings. 
-- Only include the information found in the search results, don't make up any information.
+- The current date is {current_date}.
+- Carefully read through all provided file contents.
+- Extract and summarize the most relevant information that answers the research topic.
+- Include file paths as sources for each piece of information you extract.
+- The output should be a well-written summary based on the file contents.
+- Only include information found in the provided content, don't make up any information.
+- If no relevant information is found, state that clearly.
 
 Research Topic:
 {research_topic}
+
+File Contents:
+{file_contents}
 """
 
 reflection_instructions = """You are an expert research assistant analyzing summaries about "{research_topic}".
@@ -87,7 +92,7 @@ Instructions:
 - You have access to all the information gathered from the previous steps.
 - You have access to the user's question.
 - Generate a high-quality answer to the user's question based on the provided summaries and the user's question.
-- Include the sources you used from the Summaries in the answer correctly, use markdown format (e.g. [apnews](https://vertexaisearch.cloud.google.com/id/1-0)). THIS IS A MUST.
+- Include the source file paths you used from the Summaries in the answer correctly, use markdown format (e.g. [filename](path/to/file.md)). THIS IS A MUST.
 
 User Context:
 - {research_topic}

@@ -9,33 +9,40 @@ class Configuration(BaseModel):
     """The configuration for the agent."""
 
     query_generator_model: str = Field(
-        default="gemini-2.0-flash",
+        default="llama-3.3-70b-versatile",
         metadata={
             "description": "The name of the language model to use for the agent's query generation."
         },
     )
 
     reflection_model: str = Field(
-        default="gemini-2.5-flash",
+        default="llama-3.3-70b-versatile",
         metadata={
             "description": "The name of the language model to use for the agent's reflection."
         },
     )
 
     answer_model: str = Field(
-        default="gemini-2.5-pro",
+        default="llama-3.3-70b-versatile",
         metadata={
             "description": "The name of the language model to use for the agent's answer."
         },
     )
 
+    web_search_model: str = Field(
+        default="gemini-2.5-flash",
+        metadata={
+            "description": "The name of the Gemini model to use for web search (requires Google API)."
+        },
+    )
+
     number_of_initial_queries: int = Field(
-        default=3,
+        default=2,
         metadata={"description": "The number of initial search queries to generate."},
     )
 
     max_research_loops: int = Field(
-        default=2,
+        default=1,
         metadata={"description": "The maximum number of research loops to perform."},
     )
 

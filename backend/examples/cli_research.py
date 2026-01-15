@@ -10,19 +10,19 @@ def main() -> None:
     parser.add_argument(
         "--initial-queries",
         type=int,
-        default=3,
+        default=2,
         help="Number of initial search queries",
     )
     parser.add_argument(
         "--max-loops",
         type=int,
-        default=2,
+        default=1,
         help="Maximum number of research loops",
     )
     parser.add_argument(
         "--reasoning-model",
-        default="gemini-2.5-pro-preview-05-06",
-        help="Model for the final answer",
+        default="llama-3.3-70b-versatile",
+        help="Model for the final answer (Groq)",
     )
     args = parser.parse_args()
 

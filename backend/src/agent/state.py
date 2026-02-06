@@ -19,6 +19,7 @@ class OverallState(TypedDict):
     max_research_loops: int
     research_loop_count: int
     reasoning_model: str
+    search_dir: str
 
 
 class ReflectionState(TypedDict):
@@ -38,9 +39,10 @@ class QueryGenerationState(TypedDict):
     search_query: list[Query]
 
 
-class WebSearchState(TypedDict):
+class LocalSearchState(TypedDict):
     search_query: str
-    id: str
+    id: int
+    search_dir: str
 
 
 @dataclass(kw_only=True)
